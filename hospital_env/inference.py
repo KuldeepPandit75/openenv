@@ -1,0 +1,168 @@
+import os
+from typing import List, Optional
+from server.environment import HospitalEnv, HospitalAction
+
+TASK_NAME = os.getenv("TASK_NAME", "hospital_management")
+BENCHMARK = os.getenv("BENCHMARK", "hospital_env")
+MODEL_NAME = "RuleBasedDeterministicAgent"
+MAX_STEPS = 50
+
+def get_action(obs: tuple) -> int:
+    """
+    Deterministic rule-based policy for hospital environment.
+    Observation unpack matches environment.py _get_state().
+    """
+    (
+        waiting_critical,
+        waiting_serious,
+        waiting_normal,
+        _, 
+        icu_beds_occupied,
+        general_beds_occupied,
+        doctors_available,
+        doctors_on_duty,
+        doctor_fatigue,
+        nurses_available,
+        nurse_fatigue,
+        incoming_surge,
+        time_of_day,
+        infection_risk,
+        equipment_status,
+        icu_ratio
+    ) = obs
+
+    # Constants matching environment limits
+    ICU_TOTAL = 5
+    GENERAL_TOTAL = 15
+
+    # 1. Staff welfare & basics
+    if doctor_fatigue > 0.6 and doctors_on_duty > 1:
+        return 7  # send doctor on break
+    if nurse_fatigue > 0.6 and nurses_available > 1:
+        return 9  # send nurse on break
+        
+    # 2. Prevent infection outbreaks
+    if infection_risk > 0.5 and nurses_available > 0:
+        return 10 # sanitize ward
+
+    # 3. Handle Critical Patients Priority
+    if waiting_critical > 0:
+        if icu_beds_occupied < ICU_TOTAL and doctors_on_duty > 0:
+            return 0  # admit critical to ICU
+        elif general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
+            return 1  # admit critical to General
+
+    # 4. Handle Serious Patients
+    if waiting_serious > 0:
+        if general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
+            return 2  # admit serious to General
+
+    # 5. Handle Normal Patients
+    if waiting_normal > 0:
+        if general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
+            return 3  # admit normal to General
+
+    # 6. Resolve Capacity / Free up beds
+    if icu_beds_occupied >= ICU_TOTAL or (icu_beds_occupied > 0 and waiting_critical == 0):
+        # Even if not completely full, gracefully discharging helps prepare for surges
+        return 4  # discharge ICU
+
+    if general_beds_occupied >= GENERAL_TOTAL or (general_beds_occupied > 0 and waiting_critical == 0 and waiting_serious == 0 and waiting_normal == 0):
+        return 5  # discharge General
+        
+    # 7. Hire missing staff proactively if lacking
+    if doctors_on_duty < 4:
+        return 6
+    if nurses_available < 6:
+        return 8
+
+    # 8. Sanitize while idling just in case
+    if equipment_status < 0.9 and nurses_available > 0:
+        return 10
+
+    # 9. Default
+    return 11  # do nothing
+
+
+def log_start(task: str, env: str, model: str) -> None:
+    print(f"[START] task={task} env={env} model={model}", flush=True)
+
+
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
+    error_val = error if error else "null"
+    done_val = str(done).lower()
+    print(
+        f"[STEP] step={step} action={action} reward={reward:.2f} done={done_val} error={error_val}",
+        flush=True,
+    )
+
+
+def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
+    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    print(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}", flush=True)
+
+
+def main() -> None:
+    env = HospitalEnv()
+
+    rewards: List[float] = []
+    steps_taken = 0
+    score = 0.0
+    success = False
+
+    log_start(task=TASK_NAME, env=BENCHMARK, model=MODEL_NAME)
+
+    try:
+        obs_obj = env.reset()
+        obs = obs_obj.state
+
+        for step in range(1, MAX_STEPS + 1):
+            if obs_obj.done:
+                break
+
+            action_idx = get_action(obs)
+
+            obs_obj = env.step(HospitalAction(action=action_idx))
+            
+            obs = obs_obj.state
+            reward = obs_obj.reward or 0.0
+            done = obs_obj.done
+
+            error = getattr(obs_obj, "error", None)
+
+            rewards.append(reward)
+            steps_taken = step
+
+            log_step(step=step, action=str(action_idx), reward=reward, done=done, error=error)
+
+            if done:
+                break
+
+        # Normalize score robustly per the user requirements
+        total = sum(rewards)
+        min_r = min(rewards) if rewards else 0
+        max_r = max(rewards) if rewards else 1
+        
+        range_r = max(max_r - min_r, 1e-6)
+        score_val = (total - min_r) / range_r
+        score = min(max(score_val, 0.0), 1.0)
+        
+        # Consider successful if positive or within bounds threshold depending on use case.
+        # But we'll use a standard arbitrary check for the boolean or assume Score > 0.3
+        success = score > 0.0
+
+    except Exception as e:
+        print(f"[DEBUG] Runtime error: {e}", flush=True)
+        score = 0.0
+        success = False
+    finally:
+        if hasattr(env, "close"):
+            try:
+                env.close()
+            except Exception as e:
+                pass
+        log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,5 @@
+git+https://github.com/meta-pytorch/openenv.git
+fastapi
+uvicorn
+pydantic
+openai
