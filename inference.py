@@ -8,6 +8,7 @@ DO NOT hardcode API keys in this file.
 import os
 import re
 import time
+import json
 from typing import List, Optional
 from openai import OpenAI, RateLimitError, APIError
 
@@ -33,7 +34,6 @@ openai_client = OpenAI(
     api_key=os.environ.get("API_KEY", API_KEY or "dummy-key"),
 )
 
-TASK_NAME = os.getenv("TASK_NAME", "hospital_management")
 BENCHMARK = os.getenv("BENCHMARK", "hospital_env")
 MAX_STEPS = 50
 
@@ -66,27 +66,13 @@ Respond ONLY with an integer 0-11.
 
 
 def get_action(obs: tuple) -> int:
-    """
-    Deterministic rule-based policy for hospital environment.
-    Used as fallback when LLM fails.
-    """
+    """Deterministic rule-based fallback policy."""
     (
-        waiting_critical,
-        waiting_serious,
-        waiting_normal,
-        _,
-        icu_beds_occupied,
-        general_beds_occupied,
-        doctors_available,
-        doctors_on_duty,
-        doctor_fatigue,
-        nurses_available,
-        nurse_fatigue,
-        incoming_surge,
-        time_of_day,
-        infection_risk,
-        equipment_status,
-        icu_ratio
+        waiting_critical, waiting_serious, waiting_normal, _,
+        icu_beds_occupied, general_beds_occupied,
+        doctors_available, doctors_on_duty, doctor_fatigue,
+        nurses_available, nurse_fatigue, incoming_surge,
+        time_of_day, infection_risk, equipment_status, icu_ratio
     ) = obs
 
     ICU_TOTAL = 5
@@ -103,15 +89,13 @@ def get_action(obs: tuple) -> int:
             return 0
         elif general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
             return 1
-    if waiting_serious > 0:
-        if general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
-            return 2
-    if waiting_normal > 0:
-        if general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
-            return 3
+    if waiting_serious > 0 and general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
+        return 2
+    if waiting_normal > 0 and general_beds_occupied < GENERAL_TOTAL and doctors_on_duty > 0:
+        return 3
     if icu_beds_occupied >= ICU_TOTAL or (icu_beds_occupied > 0 and waiting_critical == 0):
         return 4
-    if general_beds_occupied >= GENERAL_TOTAL or (general_beds_occupied > 0 and waiting_critical == 0 and waiting_serious == 0 and waiting_normal == 0):
+    if general_beds_occupied >= GENERAL_TOTAL:
         return 5
     if doctors_on_duty < 4:
         return 6
@@ -148,12 +132,11 @@ def build_user_prompt(obs: tuple) -> str:
         nurses_available, nurse_fatigue, incoming_surge,
         time_of_day, infection_risk, equipment_status, icu_ratio
     ) = obs
-
     return f"""=== Hospital State ===
 Patient Queues: Critical={waiting_critical}, Serious={waiting_serious}, Normal={waiting_normal}
 ICU Beds: {icu_beds_occupied}/5, General Beds: {general_beds_occupied}/15
 Staff: Doctors on duty={doctors_on_duty} (fatigue={doctor_fatigue:.2f}), Nurses={nurses_available} (fatigue={nurse_fatigue:.2f})
-Infection Risk: {infection_risk:.2f}, Equipment Status: {equipment_status:.2f}, Incoming Surge: {incoming_surge}
+Infection Risk: {infection_risk:.2f}, Equipment Status: {equipment_status:.2f}
 
 Decide your next action (integer 0-11 only):
 """
@@ -190,26 +173,19 @@ def call_llm_with_retry(prompt: str, max_retries: int = 3) -> Optional[int]:
     return None
 
 
-def main() -> None:
-    # The game environment always runs locally during evaluation.
-    # API_BASE_URL is used exclusively for the LLM proxy above.
-    if LOCAL_IMAGE_NAME:
-        from client import HospitalEnv
-        from models import HospitalAction
-        env = HospitalEnv.from_docker_image(LOCAL_IMAGE_NAME)
-        is_client = True
-    else:
-        # Run the environment locally — self-contained, no network dependency
-        from server.hospital_env_environment import HospitalEnv, HospitalAction
-        env = HospitalEnv()
-        is_client = False
+def run_task(task_id: str) -> float:
+    """Run a single full episode for the given task_id and return its score."""
+    from server.hospital_env_environment import HospitalEnv, HospitalAction, TASK_SEEDS
+
+    seed = TASK_SEEDS.get(task_id, 42)
+    env = HospitalEnv(seed=seed, task_id=task_id)
 
     rewards: List[float] = []
     steps_taken = 0
-    score = 0.0
+    score = 0.01
     success = False
 
-    log_start(task=TASK_NAME, env=BENCHMARK, model=MODEL_NAME)
+    log_start(task=task_id, env=BENCHMARK, model=MODEL_NAME)
 
     try:
         obs_obj = env.reset()
@@ -220,7 +196,7 @@ def main() -> None:
             if done:
                 break
 
-            # Try LLM first via hackathon proxy, fall back to deterministic policy
+            # Try LLM first, fall back to deterministic rule-based agent
             prompt = build_user_prompt(obs)
             action_idx = call_llm_with_retry(prompt)
             if action_idx is None:
@@ -243,17 +219,13 @@ def main() -> None:
             if done:
                 break
 
-        total = sum(rewards)
-        min_r = min(rewards) if rewards else 0
-        max_r = max(rewards) if rewards else 1
-        range_r = max(max_r - min_r, 1e-6)
-        score_val = (total - min_r) / range_r
-        score = min(max(score_val, 0.01), 0.99)  # strictly between 0 and 1 (exclusive)
-        success = score > 0.0
+        # Use the environment's own score calculator
+        score = env.get_episode_score()
+        success = score > 0.1
 
     except Exception as e:
-        print(f"[DEBUG] Runtime error: {e}", flush=True)
-        score = 0.0
+        print(f"[DEBUG] Runtime error in task {task_id}: {e}", flush=True)
+        score = 0.01
         success = False
     finally:
         if hasattr(env, "close"):
@@ -263,6 +235,15 @@ def main() -> None:
                 pass
         log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
 
+    return score
+
 
 if __name__ == "__main__":
-    main()
+    results = {}
+    # Run all 3 tasks — required by hackathon validator
+    for task_id in ["task1", "task2", "task3"]:
+        results[task_id] = run_task(task_id)
+
+    results["average"] = sum(results.values()) / 3
+    print("[DEBUG] === Final Scores ===", flush=True)
+    print("[DEBUG] " + json.dumps(results), flush=True)
