@@ -1,10 +1,14 @@
 import os
 from typing import List, Optional
-from server.hospital_env_environment import HospitalEnv, HospitalAction
+
+# Hackathon Checklist Environment Variables
+API_BASE_URL = os.getenv("API_BASE_URL", "https://kuldeepkpandit-hospital-openenv.hf.space")
+LOCAL_IMAGE_NAME = os.getenv("LOCAL_IMAGE_NAME")
+MODEL_NAME = os.getenv("MODEL_NAME", "RuleBasedDeterministicAgent")
+HF_TOKEN = os.getenv("HF_TOKEN")
 
 TASK_NAME = os.getenv("TASK_NAME", "hospital_management")
 BENCHMARK = os.getenv("BENCHMARK", "hospital_env")
-MODEL_NAME = "RuleBasedDeterministicAgent"
 MAX_STEPS = 50
 
 def get_action(obs: tuple) -> int:
@@ -103,7 +107,20 @@ def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> No
 
 
 def main() -> None:
-    env = HospitalEnv()
+    is_client = False
+    if API_BASE_URL:
+        from client import HospitalEnv
+        from models import HospitalAction
+        env = HospitalEnv(base_url=API_BASE_URL, token=HF_TOKEN)
+        is_client = True
+    elif LOCAL_IMAGE_NAME:
+        from client import HospitalEnv
+        from models import HospitalAction
+        env = HospitalEnv.from_docker_image(LOCAL_IMAGE_NAME)
+        is_client = True
+    else:
+        from server.hospital_env_environment import HospitalEnv, HospitalAction
+        env = HospitalEnv()
 
     rewards: List[float] = []
     steps_taken = 0
@@ -114,21 +131,39 @@ def main() -> None:
 
     try:
         obs_obj = env.reset()
-        obs = obs_obj.state
+        if is_client:
+            obs = obs_obj.observation.state
+            done = obs_obj.done
+        else:
+            obs = obs_obj.state
+            done = obs_obj.done
 
         for step in range(1, MAX_STEPS + 1):
-            if obs_obj.done:
+            if done:
                 break
 
             action_idx = get_action(obs)
-
-            obs_obj = env.step(HospitalAction(action=action_idx))
             
-            obs = obs_obj.state
-            reward = obs_obj.reward or 0.0
-            done = obs_obj.done
-
-            error = getattr(obs_obj, "error", None)
+            # Action class varies by import space
+            if is_client:
+                from models import HospitalAction
+                act = HospitalAction(action=action_idx)
+            else:
+                from server.hospital_env_environment import HospitalAction
+                act = HospitalAction(action=action_idx)
+                
+            obs_obj = env.step(act)
+            
+            if is_client:
+                obs = obs_obj.observation.state
+                reward = obs_obj.reward or 0.0
+                done = obs_obj.done
+                error = getattr(obs_obj, "error", None)
+            else:
+                obs = obs_obj.state
+                reward = obs_obj.reward or 0.0
+                done = obs_obj.done
+                error = getattr(obs_obj, "error", None)
 
             rewards.append(reward)
             steps_taken = step
