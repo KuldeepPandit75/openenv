@@ -8,3 +8,19 @@ endpoints:
   - step
   - reset
   - state
+tasks:
+  - id: task1
+    name: "Low Acuity Hospital Management"
+    description: "Manage a hospital with low patient load. Admit patients, maintain staff wellness, and avoid infection outbreaks over 50 steps."
+    difficulty: easy
+    grader: server.grader:grade
+  - id: task2
+    name: "Surge Event Hospital Management"
+    description: "Manage a hospital under moderate surge conditions with higher patient arrival rates and staff fatigue challenges over 50 steps."
+    difficulty: medium
+    grader: server.grader:grade
+  - id: task3
+    name: "Critical Load Hospital Management"
+    description: "Manage a hospital under high patient load with critical patients, infection risk, and limited resources over 50 steps."
+    difficulty: hard
+    grader: server.grader:grade
