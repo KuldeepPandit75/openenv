@@ -8,14 +8,62 @@ try:
 except ImportError:
     from ..models import HospitalAction, HospitalObservation
 
+# Global episode store: episode_id -> HospitalEnv instance
+# Used by the /grader/{episode_id} endpoint
+GLOBAL_ENV_STORE: dict = {}
+
+# Task seed mapping for reproducible grading
+TASK_SEEDS = {
+    "task1": 42,
+    "task2": 99,
+    "task3": 7,
+}
+
+
+def _rule_based_action(obs: tuple) -> int:
+    """Deterministic policy used for fallback grading."""
+    (
+        waiting_critical, waiting_serious, waiting_normal, _,
+        icu_beds_occupied, general_beds_occupied,
+        doctors_available, doctors_on_duty, doctor_fatigue,
+        nurses_available, nurse_fatigue, incoming_surge,
+        time_of_day, infection_risk, equipment_status, icu_ratio
+    ) = obs
+    if doctor_fatigue > 0.6 and doctors_on_duty > 1:
+        return 7
+    if nurse_fatigue > 0.6 and nurses_available > 1:
+        return 9
+    if infection_risk > 0.5 and nurses_available > 0:
+        return 10
+    if waiting_critical > 0:
+        if icu_beds_occupied < 5 and doctors_on_duty > 0:
+            return 0
+        elif general_beds_occupied < 15 and doctors_on_duty > 0:
+            return 1
+    if waiting_serious > 0 and general_beds_occupied < 15 and doctors_on_duty > 0:
+        return 2
+    if waiting_normal > 0 and general_beds_occupied < 15 and doctors_on_duty > 0:
+        return 3
+    if icu_beds_occupied >= 5 or (icu_beds_occupied > 0 and waiting_critical == 0):
+        return 4
+    if general_beds_occupied >= 15:
+        return 5
+    if doctors_on_duty < 4:
+        return 6
+    if nurses_available < 6:
+        return 8
+    return 11
+
 class HospitalEnv(Environment):
     SUPPORTS_CONCURRENT_SESSIONS: bool = True
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, task_id=None):
         self._state = State(episode_id=str(uuid4()), step_count=0)
         self.random = random.Random(seed)
         self.max_steps = 50
+        self.task_id = task_id or "task1"
         self.goal = "Maximize patient survival over 50 steps and maintain hospital stability without overload."
+        self._rewards_history: list = []
         self._init_state()
 
     def _init_state(self):
@@ -38,12 +86,15 @@ class HospitalEnv(Environment):
 
     def reset(self) -> HospitalObservation:
         self._state = State(episode_id=str(uuid4()), step_count=0)
+        self._rewards_history = []
         self._init_state()
+        # Register in global store for grader access
+        GLOBAL_ENV_STORE[self._state.episode_id] = self
         return HospitalObservation(
             state=self._get_state(),
             reward=0.0,
             done=False,
-            metadata={"step": 0, "goal": self.goal}
+            metadata={"step": 0, "goal": self.goal, "episode_id": self._state.episode_id, "task_id": self.task_id}
         )
 
     def _get_state(self):
@@ -259,12 +310,30 @@ class HospitalEnv(Environment):
 
         done = self._state.step_count >= self.max_steps
 
+        self._rewards_history.append(reward)
+
         return HospitalObservation(
             state=self._get_state(),
             reward=reward,
             done=done,
-            metadata={"step": self._state.step_count, "goal": self.goal}
+            metadata={"step": self._state.step_count, "goal": self.goal, "episode_id": self._state.episode_id}
         )
+
+    def get_episode_rewards(self) -> list:
+        """Return the rewards history for the current episode."""
+        return list(self._rewards_history)
+
+    def get_episode_score(self) -> float:
+        """Compute a normalized score from rewards history, strictly between 0 and 1."""
+        rewards = self._rewards_history
+        if not rewards:
+            return 0.5
+        total = sum(rewards)
+        min_r = min(rewards)
+        max_r = max(rewards)
+        range_r = max(max_r - min_r, 1e-6)
+        raw = (total - min_r) / range_r
+        return round(min(max(float(raw), 0.01), 0.99), 4)
 
     @property
     def state(self) -> State:

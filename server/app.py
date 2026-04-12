@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from openenv.core.env_server.http_server import create_app
-from server.hospital_env_environment import HospitalEnv, HospitalAction
+from server.hospital_env_environment import HospitalEnv, HospitalAction, GLOBAL_ENV_STORE
+from server.grader import get_grader
 
 try:
     from models import HospitalObservation
@@ -15,32 +16,6 @@ app = create_app(
     env_name="hospital_env",
     max_concurrent_envs=1,
 )
-
-# ── Episode store for grading ─────────────────────────────────────────────────
-# Maps episode_id -> {"task_id": str, "score": float, "done": bool}
-EPISODE_STORE: dict = {}
-
-# ── Task definitions ──────────────────────────────────────────────────────────
-TASKS = {
-    "task1": {
-        "description": "Manage a hospital with low patient load",
-        "seed": 42,
-        "max_steps": 50,
-        "difficulty": "easy",
-    },
-    "task2": {
-        "description": "Manage a hospital with moderate surge events",
-        "seed": 99,
-        "max_steps": 50,
-        "difficulty": "medium",
-    },
-    "task3": {
-        "description": "Manage a hospital with high patient load and infection risk",
-        "seed": 7,
-        "max_steps": 50,
-        "difficulty": "hard",
-    },
-}
 
 router = APIRouter()
 
@@ -63,100 +38,51 @@ def ping():
 @router.get("/tasks")
 def list_tasks():
     """List all available grading tasks."""
-    return {"tasks": list(TASKS.keys()), "total": len(TASKS)}
-
-
-@router.get("/grader/{episode_id}")
-def grade_episode(episode_id: str):
-    """
-    Grade a completed episode. Returns a score strictly between 0 and 1.
-    The hackathon grader calls this endpoint after inference.py runs.
-    """
-    # If we have a stored result for this episode, return it
-    if episode_id in EPISODE_STORE:
-        record = EPISODE_STORE[episode_id]
-        score = float(record.get("score", 0.5))
-        # Clamp strictly between 0 and 1 (exclusive)
-        score = min(max(score, 0.01), 0.99)
-        return {
-            "episode_id": episode_id,
-            "score": score,
-            "task_id": record.get("task_id", "task1"),
-            "graded": True,
-        }
-
-    # If no stored episode, run a quick evaluation using each task
-    scores = {}
-    for task_id, task_cfg in TASKS.items():
-        try:
-            env = HospitalEnv(seed=task_cfg["seed"])
-            obs_obj = env.reset()
-            obs = obs_obj.state
-            rewards = []
-            done = False
-
-            for _ in range(task_cfg["max_steps"]):
-                if done:
-                    break
-                # Rule-based baseline evaluation
-                action_idx = _rule_based_action(obs)
-                obs_obj = env.step(HospitalAction(action=action_idx))
-                obs = obs_obj.state
-                rewards.append(obs_obj.reward or 0.0)
-                done = obs_obj.done
-
-            total = sum(rewards)
-            min_r = min(rewards) if rewards else 0
-            max_r = max(rewards) if rewards else 1
-            range_r = max(max_r - min_r, 1e-6)
-            raw_score = (total - min_r) / range_r
-            scores[task_id] = min(max(float(raw_score), 0.01), 0.99)
-        except Exception as e:
-            scores[task_id] = 0.5  # neutral fallback
-
-    avg_score = sum(scores.values()) / len(scores)
     return {
-        "episode_id": episode_id,
-        "score": round(min(max(avg_score, 0.01), 0.99), 4),
-        "task_scores": scores,
-        "graded": True,
+        "tasks": [
+            {"id": "task1", "name": "Low Acuity Hospital Management", "difficulty": "easy"},
+            {"id": "task2", "name": "Surge Event Hospital Management", "difficulty": "medium"},
+            {"id": "task3", "name": "Critical Load Hospital Management", "difficulty": "hard"},
+        ]
     }
 
 
-def _rule_based_action(obs: tuple) -> int:
-    """Deterministic policy for grader evaluation."""
-    (
-        waiting_critical, waiting_serious, waiting_normal, _,
-        icu_beds_occupied, general_beds_occupied,
-        doctors_available, doctors_on_duty, doctor_fatigue,
-        nurses_available, nurse_fatigue, incoming_surge,
-        time_of_day, infection_risk, equipment_status, icu_ratio
-    ) = obs
+@router.get("/grader/{episode_id}")
+def grade_episode(episode_id: str, task_id: str = "task1"):
+    """
+    Grade a completed episode.
+    Called by the hackathon validator after inference.py finishes.
+    Returns a score strictly between 0 and 1.
+    """
+    env = GLOBAL_ENV_STORE.get(episode_id)
 
-    if doctor_fatigue > 0.6 and doctors_on_duty > 1:
-        return 7
-    if nurse_fatigue > 0.6 and nurses_available > 1:
-        return 9
-    if infection_risk > 0.5 and nurses_available > 0:
-        return 10
-    if waiting_critical > 0:
-        if icu_beds_occupied < 5 and doctors_on_duty > 0:
-            return 0
-        elif general_beds_occupied < 15 and doctors_on_duty > 0:
-            return 1
-    if waiting_serious > 0 and general_beds_occupied < 15 and doctors_on_duty > 0:
-        return 2
-    if waiting_normal > 0 and general_beds_occupied < 15 and doctors_on_duty > 0:
-        return 3
-    if icu_beds_occupied >= 5 or (icu_beds_occupied > 0 and waiting_critical == 0):
-        return 4
-    if general_beds_occupied >= 15:
-        return 5
-    if doctors_on_duty < 4:
-        return 6
-    if nurses_available < 6:
-        return 8
-    return 11
+    if env is None:
+        # Episode not found — run a fresh evaluation for this task
+        from server.hospital_env_environment import TASK_SEEDS
+        seed = TASK_SEEDS.get(task_id, 42)
+        env = HospitalEnv(seed=seed, task_id=task_id)
+        obs = env.reset()
+        done = False
+        for _ in range(50):
+            if done:
+                break
+            from server.hospital_env_environment import _rule_based_action
+            act_idx = _rule_based_action(obs.state)
+            obs = env.step(HospitalAction(action=act_idx))
+            done = obs.done
+
+    grader_fn = get_grader(task_id)
+    if grader_fn is None:
+        raise HTTPException(status_code=400, detail=f"Unknown task_id: {task_id}")
+
+    score = grader_fn(env)
+
+    return {
+        "episode_id": episode_id,
+        "task_id": task_id,
+        "score": score,
+        "graded": True,
+    }
 
 
 # Attach all routes
