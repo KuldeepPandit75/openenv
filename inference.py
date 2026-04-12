@@ -1,6 +1,6 @@
 import os
 from typing import List, Optional
-from server.environment import HospitalEnv, HospitalAction
+from server.hospital_env_environment import HospitalEnv, HospitalAction
 
 TASK_NAME = os.getenv("TASK_NAME", "hospital_management")
 BENCHMARK = os.getenv("BENCHMARK", "hospital_env")

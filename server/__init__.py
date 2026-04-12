@@ -6,6 +6,6 @@
 
 """Hospital Env environment server components."""
 
-from .environment import HospitalEnv
+from .hospital_env_environment import HospitalEnv
 
 __all__ = ["HospitalEnv"]
