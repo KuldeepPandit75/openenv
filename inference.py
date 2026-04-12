@@ -27,9 +27,10 @@ MODEL_NAME = os.getenv("MODEL_NAME") or "Qwen/Qwen2.5-72B-Instruct"
 # Optional - if you use from_docker_image():
 LOCAL_IMAGE_NAME = os.getenv("LOCAL_IMAGE_NAME")
 
+# LLM Proxy client — configured via injected environment variables
 openai_client = OpenAI(
-    api_key=API_KEY,
-    base_url=API_BASE_URL,
+    base_url=os.environ.get("API_BASE_URL", API_BASE_URL),
+    api_key=os.environ.get("API_KEY", API_KEY or "dummy-key"),
 )
 
 TASK_NAME = os.getenv("TASK_NAME", "hospital_management")
@@ -190,21 +191,18 @@ def call_llm_with_retry(prompt: str, max_retries: int = 3) -> Optional[int]:
 
 
 def main() -> None:
-    is_client = False
-
-    if API_BASE_URL:
-        from client import HospitalEnv
-        from models import HospitalAction
-        env = HospitalEnv(base_url=API_BASE_URL)
-        is_client = True
-    elif LOCAL_IMAGE_NAME:
+    # The game environment always runs locally during evaluation.
+    # API_BASE_URL is used exclusively for the LLM proxy above.
+    if LOCAL_IMAGE_NAME:
         from client import HospitalEnv
         from models import HospitalAction
         env = HospitalEnv.from_docker_image(LOCAL_IMAGE_NAME)
         is_client = True
     else:
+        # Run the environment locally — self-contained, no network dependency
         from server.hospital_env_environment import HospitalEnv, HospitalAction
         env = HospitalEnv()
+        is_client = False
 
     rewards: List[float] = []
     steps_taken = 0
@@ -215,43 +213,27 @@ def main() -> None:
 
     try:
         obs_obj = env.reset()
-        if is_client:
-            obs = obs_obj.observation.state
-            done = obs_obj.done
-        else:
-            obs = obs_obj.state
-            done = obs_obj.done
+        obs = obs_obj.state
+        done = obs_obj.done
 
         for step in range(1, MAX_STEPS + 1):
             if done:
                 break
 
-            # Try LLM first, fall back to deterministic rule-based agent
+            # Try LLM first via hackathon proxy, fall back to deterministic policy
             prompt = build_user_prompt(obs)
             action_idx = call_llm_with_retry(prompt)
             if action_idx is None:
                 print(f"[DEBUG] [FALLBACK] Step {step}: using deterministic policy", flush=True)
                 action_idx = get_action(obs)
 
-            # Build action object
-            if is_client:
-                from models import HospitalAction
-            else:
-                from server.hospital_env_environment import HospitalAction
-
             act = HospitalAction(action=action_idx)
             obs_obj = env.step(act)
 
-            if is_client:
-                obs = obs_obj.observation.state
-                reward = obs_obj.reward or 0.0
-                done = obs_obj.done
-                error = getattr(obs_obj, "error", None)
-            else:
-                obs = obs_obj.state
-                reward = obs_obj.reward or 0.0
-                done = obs_obj.done
-                error = getattr(obs_obj, "error", None)
+            obs = obs_obj.state
+            reward = obs_obj.reward or 0.0
+            done = obs_obj.done
+            error = getattr(obs_obj, "error", None)
 
             rewards.append(reward)
             steps_taken = step
@@ -266,7 +248,7 @@ def main() -> None:
         max_r = max(rewards) if rewards else 1
         range_r = max(max_r - min_r, 1e-6)
         score_val = (total - min_r) / range_r
-        score = min(max(score_val, 0.0), 1.0)
+        score = min(max(score_val, 0.01), 0.99)  # strictly between 0 and 1 (exclusive)
         success = score > 0.0
 
     except Exception as e:
