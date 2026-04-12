@@ -1,255 +1,245 @@
 ---
 title: Hospital Env Environment Server
-emoji: 🎣
-colorFrom: pink
-colorTo: pink
+emoji: 🏥
+colorFrom: blue
+colorTo: indigo
 sdk: docker
 pinned: false
 app_port: 7860
 base_path: /web
 tags:
   - openenv
+  - reinforcement-learning
+  - hospital-simulation
+  - fastapi
 ---
 
-# Hospital Env Environment
+# 🏥 Hospital Management OpenEnv
 
-A simple test environment that echoes back messages. Perfect for testing the env APIs as well as demonstrating environment usage patterns.
+> A reinforcement learning environment for hospital resource management — built on the [OpenEnv](https://github.com/meta-pytorch/openenv) framework for the Meta PyTorch × Scaler Hackathon.
 
-## Quick Start
+[![OpenEnv](https://img.shields.io/badge/OpenEnv-Compatible-blue)](https://github.com/meta-pytorch/openenv)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green)](https://fastapi.tiangolo.com)
+[![HF Space](https://img.shields.io/badge/🤗%20HuggingFace-Space-yellow)](https://huggingface.co/spaces/kuldeepkpandit/hospital_openenv)
 
-The simplest way to use the Hospital Env environment is through the `HospitalEnv` class:
+---
 
-```python
-from hospital_env import HospitalAction, HospitalEnv
+## 🎯 Overview
 
-try:
-    # Create environment from Docker image
-    hospital_envenv = HospitalEnv.from_docker_image("hospital_env-env:latest")
+The **Hospital Management OpenEnv** is a fully functional reinforcement learning environment where an AI agent must intelligently manage a hospital over 50 time steps. The agent controls patient admissions, staff scheduling, infection control, and resource allocation — all under realistic constraints and dynamic patient surges.
 
-    # Reset
-    result = hospital_envenv.reset()
-    print(f"Reset: {result.observation.echoed_message}")
+The agent earns rewards for correctly triaging patients, maintaining staff wellness, and keeping the hospital operational. Poor decisions (ignoring critical patients, overstressing staff, allowing infection outbreaks) result in penalties.
 
-    # Send multiple messages
-    messages = ["Hello, World!", "Testing echo", "Final message"]
+---
 
-    for msg in messages:
-        result = hospital_envenv.step(HospitalAction(message=msg))
-        print(f"Sent: '{msg}'")
-        print(f"  → Echoed: '{result.observation.echoed_message}'")
-        print(f"  → Length: {result.observation.message_length}")
-        print(f"  → Reward: {result.reward}")
+## 🧠 State Space (16 Dimensions)
 
-finally:
-    # Always clean up
-    hospital_envenv.close()
-```
+| Index | Dimension | Description |
+|-------|-----------|-------------|
+| 0 | `waiting_critical` | Critical patients in queue |
+| 1 | `waiting_serious` | Serious patients in queue |
+| 2 | `waiting_normal` | Normal patients in queue |
+| 3 | *(reserved)* | Waiting time critical (disabled) |
+| 4 | `icu_beds_occupied` | ICU beds in use (max 5) |
+| 5 | `general_beds_occupied` | General ward beds in use (max 15) |
+| 6 | `doctors_available` | Available doctors |
+| 7 | `doctors_on_duty` | Doctors actively working |
+| 8 | `doctor_fatigue` | Doctor fatigue level (0–1) |
+| 9 | `nurses_available` | Available nurses |
+| 10 | `nurse_fatigue` | Nurse fatigue level (0–1) |
+| 11 | `incoming_surge` | Patient surge indicator (0 or 1) |
+| 12 | `time_of_day` | Current step count |
+| 13 | `infection_risk` | Ward infection risk (0–1) |
+| 14 | `equipment_status` | Equipment operational status (0–1) |
+| 15 | `icu_ratio` | ICU occupancy ratio |
 
-That's it! The `HospitalEnv.from_docker_image()` method handles:
-- Starting the Docker container
-- Waiting for the server to be ready
-- Connecting to the environment
-- Container cleanup when you call `close()`
+---
 
-## Building the Docker Image
+## ⚡ Action Space (12 Discrete Actions)
 
-Before using the environment, you need to build the Docker image:
+| ID | Action | Reward |
+|----|--------|--------|
+| 0 | Admit critical patient to ICU | +30 |
+| 1 | Admit critical patient to General ward | +10 |
+| 2 | Admit serious patient to General ward | +15 |
+| 3 | Admit normal patient to General ward | +10 |
+| 4 | Discharge from ICU | +5 per patient |
+| 5 | Discharge from General ward | +3 per patient |
+| 6 | Hire extra doctor | +5 |
+| 7 | Send doctor on break | +10 (if fatigued) |
+| 8 | Hire extra nurse | +5 |
+| 9 | Send nurse on break | +10 (if fatigued) |
+| 10 | Sanitize ward | +5 (if high infection risk) |
+| 11 | Do nothing | +1 (if idle) / -10 (if avoidable) |
 
-```bash
-# From project root
-docker build -t hospital_env-env:latest -f server/Dockerfile .
-```
+---
 
-## Deploying to Hugging Face Spaces
+## 🏆 Tasks
 
-You can easily deploy your OpenEnv environment to Hugging Face Spaces using the `openenv push` command:
+Three graded tasks of increasing difficulty are provided:
 
-```bash
-# From the environment directory (where openenv.yaml is located)
-openenv push
+| Task | Difficulty | Seed | Description |
+|------|-----------|------|-------------|
+| `task1` | 🟢 Easy | 42 | Low patient acuity, calm conditions |
+| `task2` | 🟡 Medium | 99 | Moderate surges, staff fatigue challenges |
+| `task3` | 🔴 Hard | 7 | High critical load, infection risk, limited resources |
 
-# Or specify options
-openenv push --namespace my-org --private
-```
+Each task runs for **50 steps**. Scores are normalized strictly between `(0.0, 1.0)`.
 
-The `openenv push` command will:
-1. Validate that the directory is an OpenEnv environment (checks for `openenv.yaml`)
-2. Prepare a custom build for Hugging Face Docker space (enables web interface)
-3. Upload to Hugging Face (ensuring you're logged in)
+---
 
-### Prerequisites
+## 🚀 Quick Start
 
-- Authenticate with Hugging Face: The command will prompt for login if not already authenticated
-
-### Options
-
-- `--directory`, `-d`: Directory containing the OpenEnv environment (defaults to current directory)
-- `--repo-id`, `-r`: Repository ID in format 'username/repo-name' (defaults to 'username/env-name' from openenv.yaml)
-- `--base-image`, `-b`: Base Docker image to use (overrides Dockerfile FROM)
-- `--private`: Deploy the space as private (default: public)
-
-### Examples
-
-```bash
-# Push to your personal namespace (defaults to username/env-name from openenv.yaml)
-openenv push
-
-# Push to a specific repository
-openenv push --repo-id my-org/my-env
-
-# Push with a custom base image
-openenv push --base-image ghcr.io/meta-pytorch/openenv-base:latest
-
-# Push as a private space
-openenv push --private
-
-# Combine options
-openenv push --repo-id my-org/my-env --base-image custom-base:latest --private
-```
-
-After deployment, your space will be available at:
-`https://huggingface.co/spaces/<repo-id>`
-
-The deployed space includes:
-- **Web Interface** at `/web` - Interactive UI for exploring the environment
-- **API Documentation** at `/docs` - Full OpenAPI/Swagger interface
-- **Health Check** at `/health` - Container health monitoring
-- **WebSocket** at `/ws` - Persistent session endpoint for low-latency interactions
-
-## Environment Details
-
-### Action
-**HospitalAction**: Contains a single field
-- `message` (str) - The message to echo back
-
-### Observation
-**HospitalObservation**: Contains the echo response and metadata
-- `echoed_message` (str) - The message echoed back
-- `message_length` (int) - Length of the message
-- `reward` (float) - Reward based on message length (length × 0.1)
-- `done` (bool) - Always False for echo environment
-- `metadata` (dict) - Additional info like step count
-
-### Reward
-The reward is calculated as: `message_length × 0.1`
-- "Hi" → reward: 0.2
-- "Hello, World!" → reward: 1.3
-- Empty message → reward: 0.0
-
-## Advanced Usage
-
-### Connecting to an Existing Server
-
-If you already have a Hospital Env environment server running, you can connect directly:
+### Option 1: Connect to Deployed Space
 
 ```python
-from hospital_env import HospitalEnv
+from client import HospitalEnv
+from models import HospitalAction
 
-# Connect to existing server
-hospital_envenv = HospitalEnv(base_url="<ENV_HTTP_URL_HERE>")
+# Connect to the Hugging Face Space
+env = HospitalEnv(base_url="https://kuldeepkpandit-hospital-openenv.hf.space")
 
-# Use as normal
-result = hospital_envenv.reset()
-result = hospital_envenv.step(HospitalAction(message="Hello!"))
+obs = env.reset()
+print(f"Initial state: {obs.observation.state}")
+
+result = env.step(HospitalAction(action=0))  # Admit critical patient to ICU
+print(f"Reward: {result.reward}")
 ```
 
-Note: When connecting to an existing server, `hospital_envenv.close()` will NOT stop the server.
-
-### Using the Context Manager
-
-The client supports context manager usage for automatic connection management:
-
-```python
-from hospital_env import HospitalAction, HospitalEnv
-
-# Connect with context manager (auto-connects and closes)
-with HospitalEnv(base_url="http://localhost:8000") as env:
-    result = env.reset()
-    print(f"Reset: {result.observation.echoed_message}")
-    # Multiple steps with low latency
-    for msg in ["Hello", "World", "!"]:
-        result = env.step(HospitalAction(message=msg))
-        print(f"Echoed: {result.observation.echoed_message}")
-```
-
-The client uses WebSocket connections for:
-- **Lower latency**: No HTTP connection overhead per request
-- **Persistent session**: Server maintains your environment state
-- **Efficient for episodes**: Better for many sequential steps
-
-### Concurrent WebSocket Sessions
-
-The server supports multiple concurrent WebSocket connections. To enable this,
-modify `server/app.py` to use factory mode:
-
-```python
-# In server/app.py - use factory mode for concurrent sessions
-app = create_app(
-    HospitalEnvironment,  # Pass class, not instance
-    HospitalAction,
-    HospitalObservation,
-    max_concurrent_envs=4,  # Allow 4 concurrent sessions
-)
-```
-
-Then multiple clients can connect simultaneously:
-
-```python
-from hospital_env import HospitalAction, HospitalEnv
-from concurrent.futures import ThreadPoolExecutor
-
-def run_episode(client_id: int):
-    with HospitalEnv(base_url="http://localhost:8000") as env:
-        result = env.reset()
-        for i in range(10):
-            result = env.step(HospitalAction(message=f"Client {client_id}, step {i}"))
-        return client_id, result.observation.message_length
-
-# Run 4 episodes concurrently
-with ThreadPoolExecutor(max_workers=4) as executor:
-    results = list(executor.map(run_episode, range(4)))
-```
-
-## Development & Testing
-
-### Direct Environment Testing
-
-Test the environment logic directly without starting the HTTP server:
+### Option 2: Run Locally
 
 ```bash
-# From the server directory
-python3 server/hospital_env_environment.py
+# Clone the repository
+git clone https://huggingface.co/spaces/kuldeepkpandit/hospital_openenv
+cd hospital_openenv
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Start the server
+uvicorn server.app:app --reload --port 7860
 ```
 
-This verifies that:
-- Environment resets correctly
-- Step executes actions properly
-- State tracking works
-- Rewards are calculated correctly
+Then open `http://localhost:7860/web` for the interactive UI.
 
-### Running Locally
-
-Run the server locally for development:
+### Option 3: Run Inference Agent
 
 ```bash
-uvicorn server.app:app --reload
+# Set required environment variables
+export API_BASE_URL="https://router.huggingface.co/v1"
+export API_KEY="your-hf-token"
+export MODEL_NAME="Qwen/Qwen2.5-72B-Instruct"
+
+# Run the LLM-powered agent across all 3 tasks
+python inference.py
 ```
 
-## Project Structure
+---
+
+## 📡 API Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/web` | GET | Interactive web UI for exploring the environment |
+| `/docs` | GET | Full OpenAPI / Swagger documentation |
+| `/reset` | POST | Start a new episode |
+| `/step` | POST | Submit an action and receive observation |
+| `/state` | GET | Get the current environment state |
+| `/health` | GET | Container health check |
+| `/schema` | GET | Action and observation schemas |
+| `/grader/{episode_id}` | GET | Grade a completed episode |
+| `/tasks` | GET | List all available tasks |
+
+---
+
+## 🤖 Inference Agent
+
+The included `inference.py` runs an LLM-powered agent using the hackathon's LiteLLM proxy. It:
+
+1. Reads `API_BASE_URL` and `API_KEY` from environment variables
+2. Runs 3 full task episodes (`task1` → `task2` → `task3`)
+3. Makes real LLM calls via the OpenAI-compatible proxy on every step
+4. Falls back to a deterministic rule-based policy if the LLM fails
+5. Emits structured `[START]` / `[STEP]` / `[END]` logs for the grader
+
+```python
+# Structured logging format
+[START] task=task1 env=hospital_env model=Qwen/Qwen2.5-72B-Instruct
+[STEP] step=1 action=0 reward=30.00 done=false error=null
+[END] success=true steps=50 score=0.742 rewards=30.00,15.00,...
+```
+
+---
+
+## 📁 Project Structure
 
 ```
-hospital_env/
-├── .dockerignore         # Docker build exclusions
-├── __init__.py            # Module exports
-├── README.md              # This file
-├── openenv.yaml           # OpenEnv manifest
-├── pyproject.toml         # Project metadata and dependencies
-├── uv.lock                # Locked dependencies (generated)
-├── client.py              # HospitalEnv client
-├── models.py              # Action and Observation models
+hospital_openenv/
+├── README.md                        # This file
+├── openenv.yaml                     # OpenEnv manifest (tasks + grader config)
+├── pyproject.toml                   # Project metadata and dependencies
+├── uv.lock                          # Locked dependency tree
+├── requirements.txt                 # Pip-compatible dependencies
+├── Dockerfile                       # Container image definition
+├── inference.py                     # LLM agent — runs all 3 tasks
+├── client.py                        # HospitalEnv client for remote connection
+├── models.py                        # HospitalAction + HospitalObservation models
 └── server/
-    ├── __init__.py        # Server module exports
-    ├── hospital_env_environment.py  # Core environment logic
-    ├── app.py             # FastAPI application (HTTP + WebSocket endpoints)
-    └── Dockerfile         # Container image definition
+    ├── __init__.py                  # Server module exports
+    ├── app.py                       # FastAPI app (endpoints + grader route)
+    ├── grader.py                    # Task grader functions (grade_task_1/2/3)
+    └── hospital_env_environment.py  # Core RL environment logic
 ```
+
+---
+
+## 🔬 Reward Design
+
+The reward structure balances patient care, staff wellness, and operational efficiency:
+
+```
+Per step:
+  - Waiting critical patients:  -1.0 each
+  - Waiting serious patients:   -0.5 each
+  - Waiting normal patients:    -0.1 each
+  - Doctor fatigue > 0.8:       -5.0
+  - Infection risk > 0.8:       -5.0
+
+Patient surges occur every 15 steps, adding 1–4 critical, 1–3 serious, 0–5 normal patients.
+```
+
+---
+
+## 🛠️ Development
+
+### Run Tests Locally
+
+```bash
+# Verify environment logic
+python -c "
+from server.hospital_env_environment import HospitalEnv, HospitalAction
+env = HospitalEnv(seed=42, task_id='task1')
+obs = env.reset()
+for _ in range(50):
+    obs = env.step(HospitalAction(action=0))
+print('Score:', env.get_episode_score())
+"
+```
+
+### Deploy to Hugging Face
+
+```bash
+# Authenticate and push
+$env:PYTHONUTF8=1; openenv push --repo-id kuldeepkpandit/hospital_openenv
+```
+
+---
+
+## 📜 License
+
+This project is submitted as part of the **Meta PyTorch × Scaler OpenEnv Hackathon**.
+
+---
+
+*Built with ❤️ using [OpenEnv](https://github.com/meta-pytorch/openenv) · [FastAPI](https://fastapi.tiangolo.com) · [Hugging Face Spaces](https://huggingface.co/spaces)*
